@@ -10,10 +10,7 @@ permissions:
 
 jobs:
   test:
-    # A pull request from a fork runs on GitHub's runners; everything else runs
-    # on the self-hosted dispatcher. The dispatcher refuses fork jobs on its own
-    # too, because a fork can edit this file in its pull request.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'gh-runner' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
