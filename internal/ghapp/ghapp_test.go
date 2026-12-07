@@ -121,6 +121,57 @@ func TestInstallationTokenIsCached(t *testing.T) {
 	}
 }
 
+// fakeRuns answers like GitHub did for a run whose first jobs had finished:
+// the run's own status was "queued", yet runs?status=queued listed nothing.
+func fakeRuns(t *testing.T, completedJobsAsked *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			_, _ = w.Write([]byte(`{"token":"tok","expires_at":"` + time.Now().Add(time.Hour).Format(time.RFC3339) + `"}`))
+		case strings.HasSuffix(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") != "":
+			_, _ = w.Write([]byte(`{"workflow_runs":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":1,"status":"queued"},{"id":2,"status":"in_progress"},{"id":3,"status":"completed"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/runs/1/jobs"):
+			_, _ = w.Write([]byte(`{"jobs":[{"id":11,"status":"queued","labels":["gh-runner"]},{"id":12,"status":"completed","labels":["gh-runner"]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/runs/2/jobs"):
+			_, _ = w.Write([]byte(`{"jobs":[{"id":21,"status":"queued","labels":["gh-runner"]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/runs/3/jobs"):
+			completedJobsAsked.Add(1)
+			_, _ = w.Write([]byte(`{"jobs":[]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}
+}
+
+// Reconcile must find every queued job of an unfinished run, including runs
+// the status filter of the runs endpoint leaves out, without asking for the
+// jobs of finished runs.
+func TestQueuedJobsFindsRunsTheStatusFilterMisses(t *testing.T) {
+	app, _ := testApp(t)
+	var completedJobsAsked atomic.Int32
+	srv := httptest.NewServer(fakeRuns(t, &completedJobsAsked))
+	defer srv.Close()
+	c := NewClient(app)
+	c.BaseURL = srv.URL
+	jobs, err := c.QueuedJobs(context.Background(), 1, "octo/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, j := range jobs {
+		ids = append(ids, j.ID)
+	}
+	if len(ids) != 2 || ids[0] != 11 || ids[1] != 21 {
+		t.Fatalf("queued jobs %v, want [11 21]", ids)
+	}
+	if completedJobsAsked.Load() != 0 {
+		t.Error("asked for the jobs of a finished run")
+	}
+}
+
 func TestErrorsAndMissingRunners(t *testing.T) {
 	app, _ := testApp(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

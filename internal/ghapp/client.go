@@ -306,19 +306,25 @@ type QueuedJob struct {
 	Labels []string
 }
 
-// QueuedJobs lists the queued jobs of the queued runs of repo.
+// QueuedJobs lists the queued jobs of the latest unfinished runs of repo. The
+// runs endpoint's status filter is not used: it left out a run whose own
+// status was "queued" while two of its jobs still waited.
 func (c *Client) QueuedJobs(ctx context.Context, inst int64, repo string) ([]QueuedJob, error) {
 	var runs struct {
 		Runs []struct {
-			ID int64 `json:"id"`
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
 		} `json:"workflow_runs"`
 	}
-	path := "/repos/" + repo + "/actions/runs?status=queued&per_page=100"
+	path := "/repos/" + repo + "/actions/runs?per_page=100"
 	if err := c.asInstallation(ctx, inst, http.MethodGet, path, nil, &runs); err != nil {
 		return nil, err
 	}
 	var jobs []QueuedJob
 	for _, r := range runs.Runs {
+		if r.Status == "completed" {
+			continue
+		}
 		got, err := c.runQueuedJobs(ctx, inst, repo, r.ID)
 		if err != nil {
 			return nil, err
