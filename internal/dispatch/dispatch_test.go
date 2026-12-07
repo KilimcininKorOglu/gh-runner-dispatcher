@@ -24,6 +24,8 @@ type fakeAPI struct {
 }
 
 func (f *fakeAPI) JobStatus(context.Context, int64, string, int64) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.status, nil
 }
 func (f *fakeAPI) Run(context.Context, int64, string, int64) (ghapp.RunInfo, error) {
@@ -202,6 +204,57 @@ func TestFailedRegistrationRemovesTheJobDir(t *testing.T) {
 	d.handle(context.Background(), job(4))
 	if l.started != 0 || len(l.removed) != 1 {
 		t.Fatalf("started=%d removed=%v, want 0 and [ghr-4]", l.started, l.removed)
+	}
+}
+
+// A job whose runner could not start must not stay remembered for a day: the
+// next reconcile pass has to be able to queue it again.
+func TestFailedStartLetsReconcileRetry(t *testing.T) {
+	api := &fakeAPI{status: "queued", run: ownRun(), jitErr: errors.New("502")}
+	l := newFakeLauncher()
+	d := New(api, l, images, 2, time.Hour, quietLog())
+	if !d.Enqueue(job(4)) {
+		t.Fatal("first enqueue refused")
+	}
+	<-d.queue
+	d.handle(context.Background(), job(4))
+	if !d.Enqueue(job(4)) {
+		t.Fatal("a job whose start failed can never be retried")
+	}
+}
+
+// A JIT runner takes any queued job of its repository and label. When it ran
+// another job, or exited without one, this job still waits and needs a new
+// runner from the next reconcile pass.
+func TestJobStillQueuedAfterTheRunnerExitsIsRetried(t *testing.T) {
+	api := &fakeAPI{status: "queued", run: ownRun()}
+	l := newFakeLauncher()
+	close(l.release)
+	d := New(api, l, images, 2, time.Hour, quietLog())
+	d.Enqueue(job(6))
+	<-d.queue
+	d.handle(context.Background(), job(6))
+	if !d.Enqueue(job(6)) {
+		t.Fatal("a job left waiting after its runner exited can never be retried")
+	}
+}
+
+func TestFinishedJobIsNotRetried(t *testing.T) {
+	api := &fakeAPI{status: "queued", run: ownRun()}
+	l := newFakeLauncher()
+	d := New(api, l, images, 2, time.Hour, quietLog())
+	d.Enqueue(job(8))
+	<-d.queue
+	done := make(chan struct{})
+	go func() { d.handle(context.Background(), job(8)); close(done) }()
+	<-l.waiting
+	api.mu.Lock()
+	api.status = "completed"
+	api.mu.Unlock()
+	close(l.release)
+	<-done
+	if d.Enqueue(job(8)) {
+		t.Fatal("a completed job was queued again")
 	}
 }
 

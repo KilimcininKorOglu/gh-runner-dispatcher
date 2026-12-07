@@ -150,6 +150,25 @@ func (d *Dispatcher) handle(ctx context.Context, j webhook.Job) {
 	}
 	if err := d.runJob(ctx, j, log); err != nil {
 		log.Error("run job", "err", err)
+		d.forget(j.ID)
+		return
+	}
+	d.forgetIfStillQueued(context.WithoutCancel(ctx), j, log)
+}
+
+// forgetIfStillQueued lets the next reconcile pass retry a job that still
+// waits after its runner exited: a JIT runner takes any queued job of its
+// repository and label, so it may have run another one.
+func (d *Dispatcher) forgetIfStillQueued(ctx context.Context, j webhook.Job, log *slog.Logger) {
+	status, err := d.API.JobStatus(ctx, j.InstallationID, j.Repo, j.ID)
+	if err != nil {
+		log.Error("check job after runner exit", "err", err)
+		d.forget(j.ID)
+		return
+	}
+	if status == "queued" {
+		log.Warn("job still queued after its runner exited, left for the next reconcile")
+		d.forget(j.ID)
 	}
 }
 
