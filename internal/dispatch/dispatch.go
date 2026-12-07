@@ -49,17 +49,24 @@ type Dispatcher struct {
 	slots chan struct{}
 	queue chan webhook.Job
 
-	mu   sync.Mutex
-	seen map[int64]time.Time
+	mu      sync.Mutex
+	seen    map[int64]time.Time
+	requeue map[int64]int
 }
+
+// maxRequeue bounds how often a job that still waits after its runner exited
+// gets another runner at once. A runner that dies at start leaves its job
+// waiting too; past the bound only the reconcile pass retries it.
+const maxRequeue = 3
 
 // New returns a dispatcher with maxJobs slots.
 func New(api API, l Launcher, images map[string]string, maxJobs int, idle time.Duration, log *slog.Logger) *Dispatcher {
 	return &Dispatcher{
 		API: api, Launch: l, Images: images, IdleTimeout: idle, Log: log,
-		slots: make(chan struct{}, maxJobs),
-		queue: make(chan webhook.Job, 4096),
-		seen:  map[int64]time.Time{},
+		slots:   make(chan struct{}, maxJobs),
+		queue:   make(chan webhook.Job, 4096),
+		seen:    map[int64]time.Time{},
+		requeue: map[int64]int{},
 	}
 }
 
@@ -96,6 +103,11 @@ func (d *Dispatcher) PruneSeen(age time.Duration) {
 	for id, t := range d.seen {
 		if t.Before(cutoff) {
 			delete(d.seen, id)
+		}
+	}
+	for id := range d.requeue {
+		if _, ok := d.seen[id]; !ok {
+			delete(d.requeue, id)
 		}
 	}
 	d.mu.Unlock()
@@ -157,23 +169,35 @@ func (d *Dispatcher) handle(ctx context.Context, j webhook.Job) {
 		d.forget(j.ID)
 		return
 	}
-	d.forgetIfStillQueued(context.WithoutCancel(ctx), j, log)
+	d.requeueIfStillQueued(context.WithoutCancel(ctx), j, log)
 }
 
-// forgetIfStillQueued lets the next reconcile pass retry a job that still
-// waits after its runner exited: a JIT runner takes any queued job of its
-// repository and label, so it may have run another one.
-func (d *Dispatcher) forgetIfStillQueued(ctx context.Context, j webhook.Job, log *slog.Logger) {
+// requeueIfStillQueued gives a job that still waits after its runner exited
+// another runner at once: a JIT runner takes any queued job of its repository
+// and label, so it may have run another one.
+func (d *Dispatcher) requeueIfStillQueued(ctx context.Context, j webhook.Job, log *slog.Logger) {
 	status, err := d.API.JobStatus(ctx, j.InstallationID, j.Repo, j.ID)
 	if err != nil {
 		log.Error("check job after runner exit", "err", err)
 		d.forget(j.ID)
 		return
 	}
-	if status == "queued" {
-		log.Warn("job still queued after its runner exited, left for the next reconcile")
-		d.forget(j.ID)
+	d.mu.Lock()
+	if status != "queued" {
+		delete(d.requeue, j.ID)
+		d.mu.Unlock()
+		return
 	}
+	d.requeue[j.ID]++
+	n := d.requeue[j.ID]
+	d.mu.Unlock()
+	d.forget(j.ID)
+	if n > maxRequeue {
+		log.Warn("job still queued after its runner exited, left for the next reconcile", "runners", n)
+		return
+	}
+	log.Info("job still queued after its runner exited, starting another runner", "attempt", n)
+	d.Enqueue(j)
 }
 
 // shouldStart refuses a job that no longer waits and a job of a pull request

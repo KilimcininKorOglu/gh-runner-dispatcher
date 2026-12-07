@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -21,11 +22,30 @@ type fakeAPI struct {
 	jits     int
 	deleted  []int64
 	busyResp bool
+	done     map[int64]bool
 }
 
-func (f *fakeAPI) JobStatus(context.Context, int64, string, int64) (string, error) {
+// finish marks the job of runner name as run, the way GitHub reports a job
+// its runner took.
+func (f *fakeAPI) finish(name string) {
+	var id int64
+	if _, err := fmt.Sscanf(name, "ghr-%d", &id); err != nil {
+		panic(err)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.done == nil {
+		f.done = map[int64]bool{}
+	}
+	f.done[id] = true
+}
+
+func (f *fakeAPI) JobStatus(_ context.Context, _ int64, _ string, id int64) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.done[id] {
+		return "completed", nil
+	}
 	return f.status, nil
 }
 func (f *fakeAPI) Run(context.Context, int64, string, int64) (ghapp.RunInfo, error) {
@@ -62,6 +82,7 @@ type fakeLauncher struct {
 	collected []string
 	release   chan struct{}
 	waiting   chan string
+	onExit    func(name string)
 }
 
 func newFakeLauncher() *fakeLauncher {
@@ -80,6 +101,9 @@ func (l *fakeLauncher) Start(context.Context, string, string, string, string) er
 func (l *fakeLauncher) Wait(_ context.Context, name string) error {
 	l.waiting <- name
 	<-l.release
+	if l.onExit != nil {
+		l.onExit(name)
+	}
 	l.mu.Lock()
 	l.running--
 	l.mu.Unlock()
@@ -131,6 +155,7 @@ func waitFor(t *testing.T, cond func() bool) {
 func TestRunNeverExceedsMaxJobs(t *testing.T) {
 	api := &fakeAPI{status: "queued", run: ownRun()}
 	l := newFakeLauncher()
+	l.onExit = api.finish
 	d := New(api, l, images, 2, time.Hour, quietLog())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -244,8 +269,40 @@ func TestJobStillQueuedAfterTheRunnerExitsIsRetried(t *testing.T) {
 	d.Enqueue(job(6))
 	<-d.queue
 	d.handle(context.Background(), job(6))
-	if !d.Enqueue(job(6)) {
-		t.Fatal("a job left waiting after its runner exited can never be retried")
+	select {
+	case got := <-d.queue:
+		if got.ID != 6 {
+			t.Fatalf("queued job %d, want 6", got.ID)
+		}
+	default:
+		t.Fatal("a job left waiting after its runner exited did not get another runner")
+	}
+}
+
+// A runner that dies at start leaves its job waiting as well. Restarting it at
+// once must stop after maxRequeue runners, or a broken image registers JIT
+// runners in a tight loop.
+func TestRunnerThatKeepsExitingIsNotRestartedForever(t *testing.T) {
+	api := &fakeAPI{status: "queued", run: ownRun()}
+	l := newFakeLauncher()
+	close(l.release)
+	d := New(api, l, images, 2, time.Hour, quietLog())
+	d.Enqueue(job(7))
+	for range 10 {
+		select {
+		case j := <-d.queue:
+			d.handle(context.Background(), j)
+		default:
+		}
+	}
+	if api.jits != 1+maxRequeue {
+		t.Fatalf("%d runners registered, want %d", api.jits, 1+maxRequeue)
+	}
+	if len(d.queue) != 0 {
+		t.Fatal("job still queued after the bound")
+	}
+	if !d.Enqueue(job(7)) {
+		t.Fatal("reconcile can no longer queue the job after the bound")
 	}
 }
 
