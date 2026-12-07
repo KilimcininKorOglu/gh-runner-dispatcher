@@ -49,11 +49,49 @@ func (l *Launcher) Prepare(name string) (string, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "work"), 0o755); err != nil {
 		return "", fmt.Errorf("create job dir: %w", err)
 	}
-	out, err := l.Exec(context.Background(), nil, "cp", "-al", l.RunnerDist, filepath.Join(dir, "runner"))
-	if err != nil {
-		return "", errors.Join(fmt.Errorf("copy runner: %w: %s", err, out), os.RemoveAll(dir))
+	if err := LinkTree(l.RunnerDist, filepath.Join(dir, "runner")); err != nil {
+		return "", errors.Join(fmt.Errorf("copy runner: %w", err), os.RemoveAll(dir))
 	}
 	return dir, nil
+}
+
+// LinkTree recreates the tree of src under dst with every regular file
+// hardlinked. src may be a symlink (such as dist/current); it is resolved first,
+// so dst is a real directory and a job never writes into the shared runner.
+func LinkTree(src, dst string) error {
+	root, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", src, err)
+	}
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		return linkEntry(path, filepath.Join(dst, rel), d)
+	})
+}
+
+func linkEntry(path, target string, d os.DirEntry) error {
+	switch {
+	case d.IsDir():
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.Mkdir(target, info.Mode().Perm())
+	case d.Type()&os.ModeSymlink != 0:
+		dest, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(dest, target)
+	default:
+		return os.Link(path, target)
+	}
 }
 
 // Start runs the runner of dir detached. The JIT config travels in the
