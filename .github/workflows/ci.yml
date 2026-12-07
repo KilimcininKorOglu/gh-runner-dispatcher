@@ -23,4 +23,5 @@ jobs:
       - run: make test
       - uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
         with:
-          version: v2.11.4
+          # v2.15.0 is built with Go 1.27; older releases refuse a go.mod that targets Go 1.27.
+          version: v2.15.0
