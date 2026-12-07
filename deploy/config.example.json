@@ -1,0 +1,19 @@
+{
+  "listen": "127.0.0.1:8090",
+  "public_url": "https://runner.example.com",
+  "owners": ["example-user"],
+  "max_jobs": 2,
+  "images": {
+    "gh-runner": "catthehacker/ubuntu:act-24.04",
+    "gh-runner-22.04": "catthehacker/ubuntu:act-22.04"
+  },
+  "docker_args": ["--cpus", "3", "--memory", "3500m"],
+  "state_dir": "/etc/gh-runner-dispatcher",
+  "jobs_dir": "/srv/gh-runner/jobs",
+  "runner_dist": "/srv/gh-runner/dist/current",
+  "tool_cache": "/srv/gh-runner/toolcache",
+  "reconcile_interval": "10m",
+  "idle_timeout": "10m",
+  "app_name": "example-gh-runner",
+  "setup_token": "replace-with-a-random-string-of-32-chars"
+}

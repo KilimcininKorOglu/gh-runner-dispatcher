@@ -1,0 +1,20 @@
+[Unit]
+Description=Just-in-time GitHub Actions runner dispatcher
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+# Root is needed to remove the files that jobs leave as root in their job
+# directories; access to the Docker socket is root-equivalent anyway.
+ExecStart=/usr/local/bin/gh-runner-dispatcher -config /etc/gh-runner-dispatcher/config.json
+Restart=on-failure
+RestartSec=5
+# Runner containers are started detached and outlive a restart of this
+# service; the next start adopts them.
+KillMode=process
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

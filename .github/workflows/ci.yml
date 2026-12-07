@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # A pull request from a fork runs on GitHub's runners; everything else runs
+    # on the self-hosted dispatcher. The dispatcher refuses fork jobs on its own
+    # too, because a fork can edit this file in its pull request.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'gh-runner' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - run: make vet
+      - run: make test
+      - uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
+        with:
+          version: v2.11.4

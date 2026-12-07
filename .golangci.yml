@@ -1,0 +1,9 @@
+version: "2"
+
+linters:
+  enable:
+    - gocyclo
+  settings:
+    gocyclo:
+      # Every function, tests included, stays at cyclomatic complexity 10 or below.
+      min-complexity: 10
