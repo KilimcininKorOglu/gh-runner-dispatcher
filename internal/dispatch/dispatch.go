@@ -31,6 +31,9 @@ type Launcher interface {
 	// Wait blocks until the container exits.
 	Wait(ctx context.Context, name string) error
 	Stop(ctx context.Context, name string) error
+	// Collect moves the tool versions a finished job installed into the
+	// shared store and returns them.
+	Collect(dir string) ([]string, error)
 	// Remove deletes the container and the job directory.
 	Remove(ctx context.Context, name, dir string) error
 }
@@ -131,6 +134,7 @@ func (d *Dispatcher) Adopt(ctx context.Context, name, dir string) {
 		if err := d.Launch.Wait(ctx, name); err != nil {
 			d.Log.Error("wait adopted container", "name", name, "err", err)
 		}
+		d.collect(dir, d.Log.With("name", name))
 		if err := d.Launch.Remove(context.WithoutCancel(ctx), name, dir); err != nil {
 			d.Log.Error("remove adopted container", "name", name, "err", err)
 		}
@@ -225,7 +229,20 @@ func (d *Dispatcher) runJob(ctx context.Context, j webhook.Job, log *slog.Logger
 		return fmt.Errorf("wait: %w", err)
 	}
 	log.Info("runner finished", "name", name)
+	d.collect(dir, log)
 	return nil
+}
+
+// collect promotes the job's new tool versions; a failure only costs the next
+// job a download, so it is logged and the job still counts as done.
+func (d *Dispatcher) collect(dir string, log *slog.Logger) {
+	promoted, err := d.Launch.Collect(dir)
+	if err != nil {
+		log.Error("collect tools", "err", err)
+	}
+	if len(promoted) > 0 {
+		log.Info("tools cached", "versions", promoted)
+	}
 }
 
 // watchIdle stops a runner that got no job within IdleTimeout, for example

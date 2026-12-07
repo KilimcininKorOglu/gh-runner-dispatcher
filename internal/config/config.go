@@ -50,7 +50,8 @@ type Config struct {
 	JobsDir string `json:"jobs_dir"`
 	// RunnerDist is the extracted actions runner that each job gets a copy of.
 	RunnerDist string `json:"runner_dist"`
-	// ToolCache is shared by all jobs as RUNNER_TOOL_CACHE.
+	// ToolCache is the shared tool store. Each job gets a hardlinked copy as
+	// its own tool dir; versions a job installs move back here after it ends.
 	ToolCache string `json:"tool_cache"`
 	// ReconcileInterval is how often queued jobs are listed to catch lost webhooks.
 	ReconcileInterval Duration `json:"reconcile_interval"`

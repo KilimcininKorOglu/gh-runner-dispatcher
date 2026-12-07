@@ -53,14 +53,15 @@ func (f *fakeAPI) DeleteRunner(_ context.Context, _ int64, _ string, id int64) e
 // fakeLauncher holds every started container until release is closed and
 // records the highest number running at once.
 type fakeLauncher struct {
-	mu      sync.Mutex
-	running int
-	peak    int
-	started int
-	stopped []string
-	removed []string
-	release chan struct{}
-	waiting chan string
+	mu        sync.Mutex
+	running   int
+	peak      int
+	started   int
+	stopped   []string
+	removed   []string
+	collected []string
+	release   chan struct{}
+	waiting   chan string
 }
 
 func newFakeLauncher() *fakeLauncher {
@@ -89,6 +90,12 @@ func (l *fakeLauncher) Stop(_ context.Context, name string) error {
 	l.stopped = append(l.stopped, name)
 	l.mu.Unlock()
 	return nil
+}
+func (l *fakeLauncher) Collect(dir string) ([]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.collected = append(l.collected, dir)
+	return nil, nil
 }
 func (l *fakeLauncher) Remove(_ context.Context, name, _ string) error {
 	l.mu.Lock()
@@ -194,6 +201,9 @@ func TestFinishedJobLeavesNothingBehind(t *testing.T) {
 	}
 	if len(l.removed) != 1 || l.removed[0] != "ghr-9" {
 		t.Errorf("removed containers %v, want [ghr-9]", l.removed)
+	}
+	if len(l.collected) != 1 || l.collected[0] != "/jobs/ghr-9" {
+		t.Errorf("collected tools of %v, want [/jobs/ghr-9]", l.collected)
 	}
 }
 

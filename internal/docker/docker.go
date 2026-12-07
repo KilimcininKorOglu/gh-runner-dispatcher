@@ -43,7 +43,10 @@ type Launcher struct {
 	Exec       Exec
 }
 
-// Prepare creates <JobsDir>/<name> with a hardlinked runner and an empty work folder.
+// Prepare creates <JobsDir>/<name> with a hardlinked runner, a tool dir seeded
+// with hardlinks from the shared store and an empty work folder. Each job
+// writes only into its own tool dir, so two jobs installing the same version
+// at once never overwrite each other.
 func (l *Launcher) Prepare(name string) (string, error) {
 	dir := filepath.Join(l.JobsDir, name)
 	if err := os.MkdirAll(filepath.Join(dir, "work"), 0o755); err != nil {
@@ -52,7 +55,18 @@ func (l *Launcher) Prepare(name string) (string, error) {
 	if err := LinkTree(l.RunnerDist, filepath.Join(dir, "runner")); err != nil {
 		return "", errors.Join(fmt.Errorf("copy runner: %w", err), os.RemoveAll(dir))
 	}
+	if err := os.MkdirAll(l.ToolCache, 0o755); err != nil {
+		return "", errors.Join(fmt.Errorf("create tool store: %w", err), os.RemoveAll(dir))
+	}
+	if err := LinkTree(l.ToolCache, filepath.Join(dir, "tools")); err != nil {
+		return "", errors.Join(fmt.Errorf("seed tools: %w", err), os.RemoveAll(dir))
+	}
 	return dir, nil
+}
+
+// Collect moves the tool versions the job installed into the shared store.
+func (l *Launcher) Collect(dir string) ([]string, error) {
+	return PromoteTools(filepath.Join(dir, "tools"), l.ToolCache)
 }
 
 // LinkTree recreates the tree of src under dst with every regular file
@@ -97,12 +111,16 @@ func linkEntry(path, target string, d os.DirEntry) error {
 // Start runs the runner of dir detached. The JIT config travels in the
 // environment of the docker CLI, so it never appears in a process list.
 func (l *Launcher) Start(ctx context.Context, name, image, dir, jitConfig string) error {
+	tools := filepath.Join(dir, "tools")
 	args := []string{
 		"run", "-d", "--name", name, "--label", Label + "=1",
 		"-v", "/var/run/docker.sock:/var/run/docker.sock",
 		"-v", dir + ":" + dir,
-		"-v", l.ToolCache + ":" + l.ToolCache,
-		"-e", "RUNNER_TOOL_CACHE=" + l.ToolCache,
+		// The runner and the setup-* actions read different names; the image
+		// sets AGENT_TOOLSDIRECTORY and RUN_TOOL_CACHE to its own empty dir.
+		"-e", "RUNNER_TOOL_CACHE=" + tools,
+		"-e", "AGENT_TOOLSDIRECTORY=" + tools,
+		"-e", "RUN_TOOL_CACHE=" + tools,
 		"-e", "RUNNER_ALLOW_RUNASROOT=1",
 		"-e", "ACTIONS_RUNNER_INPUT_JITCONFIG",
 		"-w", filepath.Join(dir, "runner"),

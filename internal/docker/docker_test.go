@@ -32,7 +32,7 @@ func makeDist(t *testing.T, base string) (dist, current string) {
 func TestPrepareGivesEachJobARealDirectory(t *testing.T) {
 	base := t.TempDir()
 	dist, current := makeDist(t, base)
-	l := &Launcher{JobsDir: filepath.Join(base, "jobs"), RunnerDist: current}
+	l := &Launcher{JobsDir: filepath.Join(base, "jobs"), RunnerDist: current, ToolCache: filepath.Join(base, "store")}
 	dir, err := l.Prepare("ghr-1")
 	must(t, err)
 	runner := filepath.Join(dir, "runner")
